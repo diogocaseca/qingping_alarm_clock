@@ -24,3 +24,5 @@ SERVICE_DISCOVERY_TIMEOUT = 10
 
 ATTR_ONLY_ENABLED = "only_enabled"
 RETRY_INTERVAL = 10
+# Minimum pause between advertisement-triggered reconnect attempts after a failure
+AUTO_CONNECT_BACKOFF = 60

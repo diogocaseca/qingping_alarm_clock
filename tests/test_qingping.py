@@ -380,3 +380,99 @@ def test_expected_disconnect_is_not_a_warning(qingping_instance, caplog):
 
     assert "lost unexpectedly" not in caplog.text
     assert qingping_instance._expected_disconnect is False
+
+
+@pytest.mark.asyncio
+async def test_connect_if_needed_skips_while_connect_in_progress(qingping_instance, monkeypatch):
+    calls = 0
+
+    async def fake_connect():
+        nonlocal calls
+        calls += 1
+        return True
+
+    monkeypatch.setattr(qingping_instance, "connect", fake_connect)
+
+    async with qingping_instance._connect_lock:
+        assert await qingping_instance.connect_if_needed() is False
+
+    assert calls == 0
+
+
+@pytest.mark.asyncio
+async def test_connect_if_needed_backs_off_after_failure(qingping_instance, monkeypatch):
+    calls = 0
+
+    async def failing_connect():
+        nonlocal calls
+        calls += 1
+        return False
+
+    monkeypatch.setattr(qingping_instance, "connect", failing_connect)
+
+    assert await qingping_instance.connect_if_needed() is False
+    assert await qingping_instance.connect_if_needed() is False
+    assert await qingping_instance.connect_if_needed() is False
+
+    assert calls == 1
+
+    # Once the backoff has elapsed, it tries again.
+    qingping_instance._next_auto_connect = 0.0
+    await qingping_instance.connect_if_needed()
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_connect_if_needed_does_not_back_off_after_success(qingping_instance, monkeypatch):
+    calls = 0
+
+    async def ok_connect():
+        nonlocal calls
+        calls += 1
+        return True
+
+    monkeypatch.setattr(qingping_instance, "connect", ok_connect)
+
+    assert await qingping_instance.connect_if_needed() is True
+    assert await qingping_instance.connect_if_needed() is True
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_user_actions_ignore_auto_connect_backoff(qingping_instance, monkeypatch):
+    async def failing_connect():
+        return False
+
+    monkeypatch.setattr(qingping_instance, "connect", failing_connect)
+    await qingping_instance.connect_if_needed()
+    assert qingping_instance._next_auto_connect > 0
+
+    attempts = 0
+
+    async def connect_on_second_try():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 2:
+            qingping_instance.client = SimpleNamespace(is_connected=True)
+            return True
+        return False
+
+    async def no_sleep(_):
+        return None
+
+    from custom_components.qingping_alarm_clock.qingping import qingping as module
+
+    monkeypatch.setattr(qingping_instance, "connect", connect_on_second_try)
+    monkeypatch.setattr(module.asyncio, "sleep", no_sleep)
+
+    await qingping_instance._ensure_connected()
+    assert attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_unreachable_device_is_not_an_error_log(qingping_instance, caplog):
+    with caplog.at_level("ERROR"):
+        assert await qingping_instance.connect() is False
+
+    assert "No adapters can reach" not in caplog.text
+    assert qingping_instance._last_connect_error == "no adapter/proxy can reach the device"

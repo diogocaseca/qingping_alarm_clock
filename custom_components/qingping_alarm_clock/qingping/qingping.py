@@ -21,6 +21,7 @@ from ..const import (
     ALARM_SLOTS_COUNT,
     DISCONNECT_DELAY,
     CONNECTION_TIMEOUT,
+    AUTO_CONNECT_BACKOFF,
     RETRY_INTERVAL,
     SERVICE_DISCOVERY_TIMEOUT,
 )
@@ -67,6 +68,7 @@ class Qingping:
         self._last_connect_error: str | None = None
         self._last_failure_log = 0.0
         self._expected_disconnect = False
+        self._next_auto_connect = 0.0
 
     @staticmethod
     def _empty_alarm(slot: int) -> Alarm:
@@ -121,7 +123,9 @@ class Qingping:
 
             device = async_ble_device_from_address(self.hass, self.mac, connectable=True)
             if device is None:
-                _LOGGER.error(f"No adapters can reach the device with address {self.mac}")
+                # Not an error by itself: callers log the reason (with the link
+                # details) when they give up or retry.
+                _LOGGER.debug("No adapters can reach the device with address %s", self.mac)
                 self._last_connect_error = "no adapter/proxy can reach the device"
                 return False
 
@@ -174,10 +178,26 @@ class Qingping:
             return True
 
     async def connect_if_needed(self) -> bool:
-        if not self.configuration or self.configuration.is_expired:
-            return await self.connect()
+        """Opportunistic (re)connect, triggered by advertisements.
 
-        return False
+        Advertisements arrive constantly, so this must not pile up connection
+        attempts: skip while one is already running, and back off after a
+        failure. User-initiated actions use _ensure_connected() and are not
+        affected by the backoff.
+        """
+        if self.configuration and not self.configuration.is_expired:
+            return False
+
+        if self._connect_lock.locked():
+            return False
+
+        if time.monotonic() < self._next_auto_connect:
+            return False
+
+        connected = await self.connect()
+        if not connected:
+            self._next_auto_connect = time.monotonic() + AUTO_CONNECT_BACKOFF
+        return connected
 
     async def disconnect(self) -> bool:
         if self.client and self.client.is_connected:
